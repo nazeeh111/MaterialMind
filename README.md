@@ -137,6 +137,8 @@ python scripts/download_sources.py .cache/raw
 python scripts/prepare_data.py --raw .cache/raw --output local-runs/rebuilt-data --size 3072
 ```
 
+The package pins **scikit-learn 1.9.1** to read the retained ExtraTrees
+model. The separate JSON-only discovery audit never opens that model.
 For the original environment's complete pinned packages, use
 [`requirements-research.lock`](requirements-research.lock). On macOS installations where
 Matplotlib system-font enumeration fails, set `MPL_IGNORE_SYSTEM_FONTS=1` and a writable
@@ -261,7 +263,7 @@ The published endpoints come from ten shared initialization seeds on one fixed p
 | 40 proxy units | 28.2 | 28.6 | −0.4 [−1.1, 0.3] |
 
 The command reads the summary, policy and reveal traces. It verifies all
-4,455 recorded reveals, 880 chart points and 20 paired intervals before
+4,455 recorded reveals, complete batches, 880 chart points and 20 paired intervals before
 returning the requested comparison. A missing or inconsistent value stops
 the command with exit code 2. No model is loaded and no file is rewritten.
 The [reproduction guide](docs/REPRODUCIBILITY.md#check-a-reproduction)

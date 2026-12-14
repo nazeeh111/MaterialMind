@@ -123,6 +123,14 @@ The audit accepts recorded totals produced by either procedure and
 recomputes eligibility with the raw sum. That row is above the hull,
 so all published stable discovery counts are unchanged.
 
+Each episode starts with five common IDs. Later batches have the declared
+size unless the candidate pool runs out. The trace must stop after the
+first complete batch meeting both budgets, or on exhaustion. Eligibility
+for stopping uses the attested summation convention. The audit also
+checks method names on selected rows and the number of model updates
+for the adaptive and frozen strategies. For example, uncertainty seed 6
+requires all 45 rows, even though the last one falls beyond both budgets.
+
 At each integer budget count stable references in the eligible prefix
 of each trajectory, then average across seeds. For a strategy comparison
 subtract within the same seed before resampling. The original percentile
@@ -143,7 +151,11 @@ Treat these experiments as separate from the
 New study outputs need a fresh or empty directory. The earlier source
 `--audit-only` command also regenerated analysis files. That operation now
 requires explicit `--refresh-analysis` and a **trusted local copy** of the
-study in its original environment. It loads `model.joblib`, recalculates
+study in its original environment. Use the project pin
+[`scikit-learn==1.9.1`](https://pypi.org/project/scikit-learn/1.9.1/).
+The 1.10.0 tree reader failed to open this model on the hosted Python
+3.12 runner. Refresh now checks the version before deserializing.
+It loads `model.joblib`, recalculates
 model metrics and updates the audit, summary and figures. Follow
 [scikit-learn's persistence guidance](https://scikit-learn.org/stable/model_persistence)
 for trusted artifacts and matching versions. Keep the originals untouched.

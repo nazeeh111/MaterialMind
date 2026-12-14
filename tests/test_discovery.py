@@ -116,3 +116,60 @@ def test_old_rounded_cost_at_the_exact_budget_remains_eligible(study):
         row["cumulative_stable"] = int(j >= i)
     prefix = discovery_counts(checked, 34)["uncertainty"]["stable_at_cost_budget"]
     assert tuple(prefix[-2:, 3]) == (0, 1)
+
+
+def test_whole_batches_stop_at_first_finish_or_pool_exhaustion():
+    from materialmind.discovery import _check_batches
+
+    def check(costs, pool, budget, batch, updates, method="uncertainty"):
+        episode = {"method": method, "model_updates": updates,
+                   "history": [{"cumulative_cost": x} for x in costs]}
+        _check_batches(episode, pool, budget, batch)
+
+    check(range(1, 9), pool=15, budget=7, batch=3, updates=2)
+    check(range(1, 11), pool=10, budget=9, batch=3, updates=3)  # 5 + 3 + 2
+    check(range(1, 11), pool=10, budget=9, batch=3, updates=1, method="gp_ei")
+    # Count five is reached, but the original sum of ratios falls just short.
+    check([1, 2, 3, 4, 4.999999999999999, 6, 7, 8], 12, 5, 3, 2)
+    with pytest.raises(ValueError, match="Extra"):
+        check(range(1, 12), 20, 8, 3, 3)
+    with pytest.raises(ValueError, match="Missing"):
+        check(range(1, 9), 20, 9, 3, 2)
+    with pytest.raises(ValueError, match="Incomplete"):
+        check(range(1, 11), 20, 9, 3, 3)
+    with pytest.raises(ValueError, match="update"):
+        check(range(1, 9), 20, 7, 3, 0)
+
+
+@pytest.mark.parametrize("change,reason", [
+    (lambda episode: episode["history"].pop(), "Incomplete reveal batch"),
+    (lambda episode: episode["history"][8].update(reason="random"), "Selection reason"),
+    (lambda episode: episode.update(model_updates=0), "Model update count"),
+])
+def test_archived_trace_must_include_the_entire_last_batch(study, change, reason):
+    path = study / "traces.json"
+    traces = json.loads(path.read_bytes())
+    episode = next(e for e in traces["episodes"] if e["method"] == "uncertainty" and e["seed"] == 6)
+    assert episode["history"][-1]["id"] == "wbm-2-13582"
+    change(episode)
+    path.write_text(json.dumps(traces))
+    before = digests(study)
+    payload, oracle = load_dataset()
+    with pytest.raises(ValueError, match=reason):
+        checked_study(payload["candidates"], oracle, study)
+    assert before == digests(study)
+
+
+def test_incompatible_model_runtime_refuses_before_deserialization(study, monkeypatch):
+    from materialmind import benchmark
+    import tomllib
+
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())
+    assert "scikit-learn==1.9.1" in project["project"]["dependencies"]
+    before = digests(study)
+    monkeypatch.setattr(benchmark.sklearn, "__version__", "1.10.0")
+    monkeypatch.setattr(benchmark.joblib, "load", lambda *_: pytest.fail("opened incompatible model"))
+    payload, oracle = load_dataset()
+    with pytest.raises(ValueError, match="scikit-learn==1.9.1"):
+        benchmark.audit_results(payload["candidates"], oracle, study)
+    assert before == digests(study)

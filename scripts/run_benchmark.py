@@ -33,7 +33,11 @@ def main() -> None:
         return
     from materialmind.benchmark import run_study, audit_results
     if args.refresh_analysis:
-        print(json.dumps(audit_results(dataset["candidates"], oracle, args.output), indent=2))
+        try:
+            result = audit_results(dataset["candidates"], oracle, args.output)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
         return
     summary = run_study(dataset["candidates"], oracle, args.output, args.seeds, args.budget,
                         frozen_policy=args.frozen_policy)

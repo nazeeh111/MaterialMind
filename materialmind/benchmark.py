@@ -14,13 +14,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import joblib
+import sklearn
 import numpy as np
 from scipy.spatial.distance import pdist
 
 from .acquisition import (AcquisitionWeights, RetrospectiveOracle,
                           combine_acquisition, gaussian_ei, novelty)
 from .learning import calibration_metrics, fit_model, predict
-from .discovery import (METHODS, bootstrap_mean_ci, check_policy, checked_study, discovery_counts,
+from .discovery import (ADAPTIVE, METHODS, bootstrap_mean_ci, check_policy, checked_study, discovery_counts,
                         discovery_curves, paired_comparisons, validate_partitions)
 
 def write_json(path: Path, value: object) -> None:
@@ -47,9 +48,8 @@ def run_episode(train: list[dict], calibration: list[dict], pool: list[dict],
     start = time.perf_counter()
     model = fit_model(known, calibration, available_labels, seed=seed)
     model_updates = 1
-    adaptive = {"property_greedy", "uncertainty", "materialmind", "uncalibrated", "no_diversity", "no_cost"}
     while available and (len(history) < budget or cumulative_cost < budget):
-        if history and method in adaptive:
+        if history and method in ADAPTIVE:
             model = fit_model(known, calibration, available_labels, seed=seed)
             model_updates += 1
         if not history:
@@ -368,6 +368,9 @@ def audit_results(candidates: list[dict], labels: dict[str, float], outdir: str 
     by_id = {r["id"]: r for r in test}
     # This optional refresh reads a trusted local model. The installed audit
     # command uses checked_study alone and never opens a model file.
+    if sklearn.__version__ != "1.9.1":
+        raise ValueError("The released model requires scikit-learn==1.9.1. "
+                         "Use the pinned environment or run materialmind audit for JSON-only checks.")
     model = joblib.load(output / "model.joblib")
     # Check that GP ranking is informative after the shared seed0 initialization.
     episode = next(ep for ep in episodes if ep["seed"] == 0)

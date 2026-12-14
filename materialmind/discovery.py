@@ -14,6 +14,8 @@ METHODS = ("random", "pretrained_greedy", "property_greedy", "uncertainty",
            "no_diversity", "no_cost", "no_online_update")
 
 AXES = ("stable_at_budget", "stable_at_cost_budget")
+ADAPTIVE = frozenset({"property_greedy", "uncertainty", "materialmind", "uncalibrated",
+                      "no_diversity", "no_cost"})
 
 
 def validate_partitions(candidates: list[dict], labels: dict[str, float]) -> dict[str, list[dict]]:
@@ -142,7 +144,27 @@ def _check_claims(summary, counts, budget):
                           f"{key}.{row['method']}[{row['budget']}]")
 
 
-def _check_episodes(episodes, pool, labels, unit, budget, n_seeds):
+def _check_batches(episode, pool_size, budget, batch_size):
+    """The five shared starts are one batch. Only pool exhaustion cuts another short."""
+    trace = episode["history"]
+    n = len(trace)
+    if n < 5 or n > pool_size or (n < pool_size and (n - 5) % batch_size):
+        raise ValueError("Incomplete reveal batch before pool exhaustion")
+    end = 5
+    batches = 1
+    while end < pool_size and (end < budget or trace[end - 1]["cumulative_cost"] < budget):
+        end = min(end + batch_size, pool_size)
+        if end > n:
+            raise ValueError("Missing batch before meeting both budgets")
+        batches += 1
+    if end != n:
+        raise ValueError("Extra reveal batch after both budgets were met")
+    expected = batches if episode["method"] in ADAPTIVE else 1
+    if type(episode.get("model_updates")) is not int or episode["model_updates"] != expected:
+        raise ValueError("Model update count differs from the reveal schedule")
+
+
+def _check_episodes(episodes, pool, labels, unit, budget, n_seeds, batch_size):
     if not isinstance(episodes, list) or len(episodes) != n_seeds * len(METHODS):
         raise ValueError("Incomplete method/seed matrix")
     by_id = {r["id"]: r for r in pool}
@@ -161,6 +183,7 @@ def _check_episodes(episodes, pool, labels, unit, budget, n_seeds):
         if ids[:5] != initials[seed]:
             raise ValueError("Initial IDs differ from the shared seeded selection")
         stable, raw, prior_total = 0, 0., 0.
+        original = current = True
         for step, row in enumerate(trace, 1):
             truth = labels[row["id"]]
             if (type(row["step"]) is not int or row["step"] != step or not _finite(truth)
@@ -171,20 +194,26 @@ def _check_episodes(episodes, pool, labels, unit, budget, n_seeds):
             cost = by_id[row["id"]]["cost"]
             raw += cost
             prior_total += cost / unit
-            # The release summed individual ratios. Accept exactly that total
-            # or the ratio of raw sums. Always score the recomputed prefix.
+            # Require one consistent summation convention throughout a run.
+            original &= row["cumulative_cost"] == prior_total
+            current &= row["cumulative_cost"] == raw / unit
             if (type(row["cumulative_stable"]) is not int or row["cumulative_stable"] != stable
                     or not _finite(row["relative_cost"]) or row["relative_cost"] != cost / unit
                     or not _finite(row["cumulative_cost"])
-                    or row["cumulative_cost"] not in (prior_total, raw / unit)):
+                    or not (original or current)):
                 raise ValueError("Cumulative budgets or discoveries are incorrect")
-            row["cumulative_cost"] = raw / unit
-            if row["score"] is not None and not _finite(row["score"]):
-                raise ValueError("Non-finite acquisition score")
-        if len(trace) < budget or (raw / unit < budget and len(trace) < len(pool)):
-            raise ValueError("Trajectory did not cover both declared budgets")
-        if method == "no_online_update" and episode["model_updates"] != 1:
-            raise ValueError("Frozen-surrogate ablation updated its model")
+            if step <= 5:
+                if row["reason"] != "shared random initialization" or row["score"] is not None:
+                    raise ValueError("Invalid shared initialization reason or score")
+            elif row["reason"] != method or not _finite(row["score"]):
+                raise ValueError("Selection reason or score disagrees with episode method")
+        # Check stopping against the attested sum before normalizing for plots.
+        _check_batches(episode, len(pool), budget, batch_size)
+        if not current:
+            raw = 0.
+            for row in trace:
+                raw += by_id[row["id"]]["cost"]
+                row["cumulative_cost"] = raw / unit
 
 
 def _unique_object(pairs):
@@ -228,7 +257,7 @@ def checked_study(candidates, labels, directory, *, budget=None, against="proper
         raise ValueError("Choose a baseline from " + ", ".join(m for m in METHODS if m != "materialmind"))
     unit = float(np.median([r["cost"] for r in partitions["train"]]))
     episodes = traces["episodes"]
-    _check_episodes(episodes, pool, labels, unit, limit, n_seeds)
+    _check_episodes(episodes, pool, labels, unit, limit, n_seeds, summary["batch_size"])
     counts = discovery_counts(episodes, limit)
     _check_claims(summary, counts, limit)
     delta = paired_comparisons(counts, budget)[against]
