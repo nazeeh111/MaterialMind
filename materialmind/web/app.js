@@ -27,13 +27,17 @@ function select(candidate,keepFocus=false){state.selected=candidate;const p=cand
   const weights=p.acquisition_weights;const fittedReason=weights?`Probability ${percent(p.p_stable)}. ${numeric(weights.exploration,0)>0?`Exploration weight ${format(weights.exploration,2)}; `:''}${numeric(weights.diversity,0)>0?`novelty weight ${format(weights.diversity,2)}; `:''}${numeric(weights.cost_exponent,0)>0?`relative-cost exponent ${format(weights.cost_exponent,2)}.`:'no cost penalty.'}${numeric(weights.exploration,0)===0?' No explicit exploration bonus.':''}${numeric(weights.diversity,0)===0?' No novelty bonus.':''}`:null;$('rationale').textContent=p.rationale||fittedReason||p.acquisition_note||(candidate.prediction_status&&probability===null?String(candidate.prediction_status):`${sentence} Inspect the saved method and reference replay before treating this ranking as evidence of discovery.`);
   $('element-legend').innerHTML=(candidate.elements||[]).map(e=>`<span class="element-item"><i style="--element:${elementColor(e)}"></i>${esc(e)}</span>`).join('');
   viewer.setStructure(candidate.structure);updateRevealState();renderList(keepFocus?candidate.id:null);}
-function describeReference(entry) {
+function selectionEvidence(entry) {
   const reference = numeric(entry.e_above_hull ?? entry.reference ?? entry.energy);
-  if (reference === null) return 'The saved reference has no available energy value.';
-
   const prediction = entry.prediction_at_selection;
   const low = numeric(prediction?.interval_low);
   const high = numeric(prediction?.interval_high);
+  if (low === null || high === null || low > high) return {reference, prediction, low:null, high:null};
+  return {reference, prediction, low, high};
+}
+function describeReference(entry) {
+  const {reference, prediction, low, high} = selectionEvidence(entry);
+  if (reference === null) return 'The saved reference has no available energy value.';
   const stable = entry.stable ?? reference <= 0;
   const source = entry.source || 'Previously computed WBM DFT';
   const unit = 'eV/atom';
@@ -63,7 +67,45 @@ $('picker-toggle').disabled=!state.sessionReady||state.needsRefresh||state.resto
     $('reveal-result').textContent = describeReference(entry);
   }
 }
-function renderHistory(){catalogueCount();$('log-evaluations').textContent=state.history.length;$('log-stable').textContent=state.history.filter(h=>{const e=numeric(h.e_above_hull??h.reference??h.energy);return e!==null&&(h.stable??(e<=0));}).length;$('log-cost').textContent=format(state.history.reduce((sum,h)=>sum+numeric(h.cost??state.candidates.find(c=>c.id===h.id)?.prediction.relative_cost,1),0),1);if(!state.history.length){$('history').innerHTML='<div class="empty"><span class="empty-symbol">⌁</span><strong>Your next decision starts here.</strong><p>Inspect a candidate, then reveal its reference. Every choice stays in this session’s exportable research record.</p></div>';return;}$('history').innerHTML=state.history.map((h,i)=>{const c=state.candidates.find(c=>c.id===h.id),energy=numeric(h.e_above_hull??h.reference??h.energy),stable=energy===null?null:(h.stable??(energy<=0));return `<div class="history-row"><span class="history-index">${String(i+1).padStart(2,'0')}</span><div><h4>${formulaHTML(h.formula||c?.formula||h.id)}</h4><p>${esc(h.id)}</p></div><span class="history-energy${stable===false?' unstable':''}">${format(energy)}<small>${stable===null?'REFERENCE UNAVAILABLE':stable?'DFT STABLE':'ABOVE HULL'} · eV / atom</small></span></div>`;}).reverse().join('');}
+function renderHistory() {
+  catalogueCount();
+  const candidates = new Map(state.candidates.map(item => [item.id, item]));
+  const rows = state.history.map((entry, index) => {
+    const c = candidates.get(entry.id);
+    const {reference, low, high} = selectionEvidence(entry);
+    const inside = reference === null || low === null || high === null ? null
+      : reference >= low && reference <= high;
+    return {entry, index, formula: entry.formula || c?.formula || entry.id, reference, inside,
+      stable: reference === null ? null : (entry.stable ?? reference <= 0), cost: numeric(entry.cost)};
+  });
+  $('log-evaluations').textContent = rows.length;
+  $('log-stable').textContent = rows.filter(row => row.stable).length;
+  $('log-cost').textContent = rows.every(row => row.cost > 0)
+    ? format(rows.reduce((sum, row) => sum + row.cost, 0), 3) : '—';
+  const scored = rows.filter(row => row.inside !== null);
+  const hits = scored.filter(row => row.inside).length;
+  $('log-intervals').hidden = !rows.length;
+  $('log-intervals').textContent = scored.length
+    ? `${hits} of ${scored.length} references inside their 90% selection intervals. ` +
+      (scored.length < rows.length ? `${rows.length - scored.length} unavailable. ` : '') +
+      'Selected rows only. Open a row to compare energies.'
+    : 'Selection intervals unavailable.';
+  if (!rows.length) {
+    $('history').innerHTML = '<div class="empty"><span class="empty-symbol">⌁</span><strong>Your next decision starts here.</strong><p>Inspect a candidate, then reveal its reference. Every choice stays in this session’s exportable research record.</p></div>';
+    return;
+  }
+  $('history').innerHTML = rows.reverse().map(({entry, index, formula, reference, inside, stable, cost}) => {
+    const label = stable === null ? 'REFERENCE UNAVAILABLE' : stable ? 'DFT STABLE' : 'ABOVE HULL';
+    const verdict = inside === null ? 'Interval unavailable' : inside ? 'Inside interval' : 'Outside interval';
+    const charge = cost > 0 ? `${format(cost)} proxy units` : 'Cost unavailable';
+    return `<details class="history-entry"><summary class="history-row">
+      <span class="history-index">${String(index+1).padStart(2,'0')}</span>
+      <span class="history-id"><strong>${formulaHTML(formula)}</strong><small>${esc(entry.id)}</small>
+        <small class="${inside === false ? 'interval-miss' : ''}">${verdict}</small></span>
+      <span class="history-energy">${format(reference)}<small>${label} · eV / atom</small></span>
+    </summary><p>${esc(describeReference(entry))}\n${charge}</p></details>`;
+  }).join('');
+}
 async function reveal(batch=null){
   if(sessionBusy()||(!batch&&!state.selected))return;
   const selected=state.selected;
@@ -118,7 +160,11 @@ $('batch-preview').addEventListener('click',async()=>{
       const item=document.createElement('li');item.innerHTML=`<div><strong>${formulaHTML(row.formula)}</strong><small>${esc(row.id)}</small><small>Model stability ${percent(row.stable_probability)} · score ${format(row.acquisition)} · novelty ${format(row.novelty,2)} · cost ${format(row.relative_cost,2)}×</small></div>`;
       $('batch-list').append(item);
     }
-    $('batch-status').textContent=result.recommendations.length?`${result.recommendations.length} candidates ready. Predictions stay fixed until the whole batch is revealed.`:'All held-out references have already been revealed.';
+    const cost = result.proxy_cost;
+    const estimate = cost ? `This batch adds ${format(cost.batch)} proxy units, bringing the session to ${format(cost.projected)}. ` : '';
+    $('batch-status').textContent = result.recommendations.length
+      ? `${result.recommendations.length} candidates ready. ${estimate}Predictions stay fixed during selection.`
+      : 'All held-out references have already been revealed.';
   }catch(e){if(generation===batchGeneration){$('batch-error').textContent=`Cannot preview this batch. ${e.message} Try again.`;$('batch-error').hidden=false;$('batch-status').textContent='No references were revealed.';}}
   finally{if(generation===batchGeneration){state.batchLoading=false;updateRevealState();}}
 });

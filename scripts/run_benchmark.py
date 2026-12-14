@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from materialmind.benchmark import run_study, audit_results
+from materialmind.discovery import checked_study
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -15,14 +15,29 @@ def main() -> None:
     parser.add_argument("--seeds", type=int, default=10)
     parser.add_argument("--budget", type=int, default=40)
     parser.add_argument("--frozen-policy", type=Path, help="Resume with an already-frozen development policy; no coefficient refit")
-    parser.add_argument("--audit-only", action="store_true", help="Verify existing result artifacts against local source data")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--audit-only", action="store_true", help="Check discovery claims from JSON without writes")
+    mode.add_argument("--refresh-analysis", action="store_true",
+                      help="Load a trusted model.joblib and regenerate calibration, summary, audit and figures")
     args = parser.parse_args()
     dataset = json.loads(args.data.read_text())
     oracle = json.loads(args.oracle.read_text())
     if "labels" in oracle:
         oracle = oracle["labels"]
     if args.audit_only:
-        print(json.dumps(audit_results(dataset["candidates"], oracle, args.output), indent=2))
+        try:
+            *_, receipt = checked_study(dataset["candidates"], oracle, args.output)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, RecursionError) as exc:
+            parser.error(f"Discovery audit failed. Check the study directory and original JSON files. {exc}")
+        print(json.dumps(receipt, indent=2))
+        return
+    from materialmind.benchmark import run_study, audit_results
+    if args.refresh_analysis:
+        try:
+            result = audit_results(dataset["candidates"], oracle, args.output)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        print(json.dumps(result, indent=2))
         return
     summary = run_study(dataset["candidates"], oracle, args.output, args.seeds, args.budget,
                         frozen_policy=args.frozen_policy)

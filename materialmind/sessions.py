@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
 import json
+from math import fsum
 from pathlib import Path
 import platform
 import re
@@ -188,6 +189,13 @@ class SessionEngine:
         self.reveal(state, ids, sequential=True)
         return ids
 
+    def proxy_cost(self, state, batch=()):
+        """Every charge uses one unit, the initial training median."""
+        spent = fsum(row["cost"] for row in state["history"])
+        additional = fsum(row["relative_cost"] for row in batch)
+        return {"training_median": self.model(state).cost_scale, "spent": spent,
+                "batch": additional, "projected": spent + additional}
+
     def recommend(self, state, count=5):
         from materialmind.acquisition import recommend_batch
         known = self.train + [r for r in self.pool if r['id'] in state['revealed']]
@@ -197,7 +205,7 @@ class SessionEngine:
                   'stable_probability', 'acquisition', 'relative_cost', 'novelty',
                   'exploration', 'acquisition_weights', 'batch_position', 'reason')
         return {'model_revision': state['model_revision'], 'snapshot': self.recommendation_snapshot(state),
-                'requested_count': count,
+                'requested_count': count, 'proxy_cost': self.proxy_cost(state, batch),
                 'recommendations': [{k: r[k] for k in fields} for r in batch],
                 'note': 'Suggestions only. No references revealed or session changes. Reveal a chosen batch together to refit once.'}
 
@@ -225,6 +233,7 @@ class SessionEngine:
         result.extend(deepcopy(list(state["imports"].values())))
         return {"metadata": {**deepcopy(self.payload["metadata"]),
                              "session_reveals": len(state["revealed"]),
+                             "proxy_cost": self.proxy_cost(state),
                              "model_revision": state["model_revision"],
                              "evidence": "retrospective DFT labels; no new DFT or synthesis",
                              "policy": deepcopy(self.policy or {}),
@@ -243,12 +252,12 @@ class SessionEngine:
             raise ReplayError("Session refit limit reached. Export this record and start a new session.", 409)
         selected = [self.by_id[sid] for sid in selected_ids]
         known = [r for r in self.records if r["split"] == "train" or r["id"] in state["revealed"]]
+        selection_model = self.model(state)
         if sequential:
-            model = self.model(state)
-            before = {row['id']: rank_candidates(model, [row], known + selected[:i], self.policy)[0]
+            before = {row['id']: rank_candidates(selection_model, [row], known + selected[:i], self.policy)[0]
                       for i, row in enumerate(selected)}
         else:
-            before = {r["id"]: r for r in rank_candidates(self.model(state), selected, known, self.policy)}
+            before = {r["id"]: r for r in rank_candidates(selection_model, selected, known, self.policy)}
         revealed, history = deepcopy(state["revealed"]), deepcopy(state["history"])
         timestamps = timestamps if timestamps is not None else [time.time() for _ in selected_ids]
         for sid, timestamp in zip(selected_ids, timestamps, strict=True):
@@ -264,6 +273,9 @@ class SessionEngine:
                                  "acquisition_weights")}})
         model = fit_model(self.train + [self.by_id[h["id"]] for h in history],
                           self.calibration, self.oracle, seed=0)
+        # Refit the predictor while preserving the benchmark's unit of account.
+        # The newly fitted model is still private to this transition.
+        model.cost_scale = selection_model.cost_scale
         state.update({"revealed": revealed, "history": history, "model": model,
                       "model_revision": state["model_revision"] + 1,
                       "batches": state["batches"] + [{"ids": selected_ids, "timestamps_unix": timestamps,

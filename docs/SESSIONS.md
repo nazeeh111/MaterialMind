@@ -51,6 +51,29 @@ readable research evidence; this strict restore does not automatically migrate
 them or verify their original predictions. No pickle, uploaded model, dynamic
 import or uploaded code is used.
 
+## Comparing costs and selection intervals
+
+The lab and study use the same fixed proxy unit, the median cost of the
+original training partition. `GET /api/catalog` and exports include
+`metadata.proxy_cost`. On a batch preview, top-level `proxy_cost` reports
+`training_median`, `spent`, `batch` and `projected` for that same snapshot.
+Rounding in the display never determines the score or the charge.
+
+One regression replay selects the 120 lowest-cost held-out rows, ordered
+by raw cost and then ID, in six batches of 20. In the older lab, refitting
+changed the denominator to 1.083740234375 and raised the recorded total to
+108.871866. The fixed denominator gives **108.184462** units. The refit
+predictions and candidate order are unchanged in this replay. To reuse an
+older record, preserve the original file and choose **Replay as new**
+because the implementation fingerprint changed.
+
+The experiment log compares each saved pre-refit interval to its reference.
+Endpoints count as inside. It omits unavailable intervals from the denominator
+and reports how many were omitted. This selected subset does not estimate
+unconditional interval coverage. Each row uses a native
+[disclosure control](https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element)
+that opens with Enter or Space.
+
 ## Replay as new
 
 Use the separate **Replay as new** action to reuse eligible schema-2 choices or a
