@@ -18,39 +18,14 @@ import numpy as np
 from scipy.spatial.distance import pdist
 
 from .acquisition import (AcquisitionWeights, RetrospectiveOracle,
-                          acquisition_scores, combine_acquisition, gaussian_ei, novelty)
+                          combine_acquisition, gaussian_ei, novelty)
 from .learning import calibration_metrics, fit_model, predict
-
-METHODS = ("random", "pretrained_greedy", "property_greedy", "uncertainty",
-           "diversity", "gp_ei", "materialmind", "uncalibrated",
-           "no_diversity", "no_cost", "no_online_update")
-
+from .discovery import (METHODS, bootstrap_mean_ci, check_policy, checked_study, discovery_counts,
+                        discovery_curves, paired_comparisons, validate_partitions)
 
 def write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
-
-
-def validate_partitions(candidates: list[dict], labels: dict[str, float]) -> dict[str, list[dict]]:
-    ids = [r["id"] for r in candidates]
-    if len(ids) != len(set(ids)):
-        raise ValueError("Candidate IDs overlap")
-    partitions = {s: sorted([r for r in candidates if r["split"] == s], key=lambda r: r["id"])
-                  for s in ("train", "calibration", "development", "test")}
-    if sum(map(len, partitions.values())) != len(candidates):
-        raise ValueError("Unknown partition")
-    if any(not records for records in partitions.values()):
-        raise ValueError("All four partitions are required")
-    for first, second in itertools.combinations(partitions, 2):
-        a = {r["chemistry_group"] for r in partitions[first]}
-        b = {r["chemistry_group"] for r in partitions[second]}
-        if a & b:
-            raise ValueError(f"Chemical-system leakage between {first} and {second}")
-    if set(ids) - labels.keys():
-        raise ValueError("Missing reference labels")
-    # Check pool-label validity at reveal/analysis time. Dataset membership and
-    # policy fitting do not inspect test reference values.
-    return partitions
 
 
 def run_episode(train: list[dict], calibration: list[dict], pool: list[dict],
@@ -67,7 +42,7 @@ def run_episode(train: list[dict], calibration: list[dict], pool: list[dict],
     start_ids = rng.choice(list(available), min(initial, len(available)), replace=False).tolist()
     known = list(train)
     available_labels = dict(known_labels)
-    history, cumulative_cost, cumulative_stable = [], 0., 0
+    history, raw_cost, cumulative_cost, cumulative_stable = [], 0., 0., 0
     cost_scale = float(np.median([r["cost"] for r in train]))
     start = time.perf_counter()
     model = fit_model(known, calibration, available_labels, seed=seed)
@@ -134,7 +109,10 @@ def run_episode(train: list[dict], calibration: list[dict], pool: list[dict],
         for candidate_id in selected:
             r = available.pop(candidate_id)
             label = revealed[candidate_id]
-            cumulative_cost += r["cost"] / cost_scale
+            # The WBM site proxy is binary-exact. Scale the total once to
+            # avoid losing a row at an exact integer budget.
+            raw_cost += r["cost"]
+            cumulative_cost = raw_cost / cost_scale
             cumulative_stable += int(label <= 0)
             history.append({"step": len(history) + 1, "id": candidate_id,
                             "reference_hull": label, "stable": bool(label <= 0),
@@ -154,7 +132,7 @@ def episode_metrics(episode: dict, pool: list[dict], labels: dict[str, float],
     """Analysis only, after the policy has selected its complete trajectory."""
     trace = episode["history"]
     count = trace[:budget]
-    cost = [r for r in trace if r["cumulative_cost"] <= budget + 1e-10]
+    cost = [r for r in trace if r["cumulative_cost"] <= budget]
     stable_total = sum(labels[r["id"]] <= 0 for r in pool)
     best_pool = min(labels[r["id"]] for r in pool)
     selected = {r["id"] for r in count}
@@ -176,15 +154,6 @@ def episode_metrics(episode: dict, pool: list[dict], labels: dict[str, float],
             "spent_at_cost_budget": float(cost[-1]["cumulative_cost"]) if cost else 0.,
             "runtime_seconds": episode["runtime_seconds"],
             "model_updates": episode["model_updates"]}
-
-
-def bootstrap_mean_ci(values: list[float], seed: int = 42) -> dict:
-    a = np.asarray(values, dtype=float)
-    if not len(a):
-        raise ValueError("Cannot summarize no observations")
-    rng = np.random.default_rng(seed)
-    means = rng.choice(a, size=(4000, len(a)), replace=True).mean(axis=1)
-    return {"mean": float(a.mean()), "ci95": [float(x) for x in np.quantile(means, [.025, .975])]}
 
 
 def tune_policy(train, calibration, development, labels, budget=30, seeds=(811, 812)) -> tuple[AcquisitionWeights, list[dict]]:
@@ -225,7 +194,8 @@ def run_study(candidates: list[dict], oracle: dict[str, float], outdir: str | Pa
         raise ValueError("Budget must be at least five and batch size positive")
     start = time.perf_counter()
     output = Path(outdir)
-    output.mkdir(parents=True, exist_ok=True)
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        raise ValueError("Choose a new or empty study directory. Existing results are preserved.")
     partitions = validate_partitions(candidates, oracle)
     train, calibration, development, test = (partitions[s] for s in
                                             ("train", "calibration", "development", "test"))
@@ -233,7 +203,6 @@ def run_study(candidates: list[dict], oracle: dict[str, float], outdir: str | Pa
         raise ValueError("Test partition is smaller than the evaluation budget")
     known_labels = {r["id"]: oracle[r["id"]] for r in train + calibration}
     initial_model = fit_model(train, calibration, known_labels)
-    joblib.dump(initial_model, output / "model.joblib")
     if frozen_policy is None:
         weights, development_rows = tune_policy(train, calibration, development, oracle,
                                                  budget=min(30, budget))
@@ -245,9 +214,10 @@ def run_study(candidates: list[dict], oracle: dict[str, float], outdir: str | Pa
         # Resume an interrupted execution with the already-frozen development
         # policy. This does not refit coefficients from any test observation.
         policy = json.loads(Path(frozen_policy).read_text())
-        if policy.get("test_labels_used") is not False or policy.get("count_budget") != budget or policy.get("batch_size") != batch_size:
-            raise ValueError("Frozen policy protocol does not match this study")
+        check_policy(policy, budget, batch_size)
         weights = AcquisitionWeights(**policy["weights"])
+    output.mkdir(parents=True, exist_ok=True)
+    joblib.dump(initial_model, output / "model.joblib")
     # Persist/fingerprint the policy before any test episode/evaluation.
     write_json(output / "policy.json", policy)
     policy_sha256 = hashlib.sha256((output / "policy.json").read_bytes()).hexdigest()
@@ -275,25 +245,9 @@ def run_study(candidates: list[dict], oracle: dict[str, float], outdir: str | Pa
     for method in METHODS:
         rows = [r for r in metrics if r["method"] == method]
         aggregate[method] = {k: bootstrap_mean_ci([r[k] for r in rows]) for k in fields}
-    paired = {}
-    target = [r for r in metrics if r["method"] == "materialmind"]
-    for method in METHODS:
-        if method == "materialmind":
-            continue
-        baseline = [r for r in metrics if r["method"] == method]
-        paired[method] = {k: bootstrap_mean_ci([a[k] - b[k] for a, b in zip(target, baseline)])
-                          for k in ("stable_at_budget", "stable_at_cost_budget")}
-    curves, cost_curves = [], []
-    for method in METHODS:
-        group = [ep for ep in episodes if ep["method"] == method]
-        for k in range(1, budget + 1):
-            for target_curves, cost_axis in ((curves, False), (cost_curves, True)):
-                values = [max((r["cumulative_stable"] for r in ep["history"]
-                               if (r["cumulative_cost"] <= k if cost_axis else r["step"] <= k)), default=0)
-                          for ep in group]
-                result = bootstrap_mean_ci(values)
-                target_curves.append({"method": method, "budget": k, "mean": result["mean"],
-                                      "lower": result["ci95"][0], "upper": result["ci95"][1]})
+    counts = discovery_counts(episodes, budget)
+    paired = paired_comparisons(counts, budget)
+    curves, cost_curves = discovery_curves(counts)
     summary = {"schema_version": 1, "study": "WBM retrospective adaptation; not official blind Matbench Discovery",
                "counts": {s: len(r) for s, r in partitions.items()},
                "test_stable": int((labels_test <= 0).sum()), "stable_threshold_ev_atom": 0.,
@@ -409,80 +363,15 @@ def audit_results(candidates: list[dict], labels: dict[str, float], outdir: str 
     """
     began = time.perf_counter()
     output = Path(outdir)
-    summary = json.loads((output / "summary.json").read_text())
-    episodes = json.loads((output / "traces.json").read_text())["episodes"]
-    partitions = validate_partitions(candidates, labels)
+    summary, episodes, partitions, checked = checked_study(candidates, labels, output)
     test = partitions["test"]
     by_id = {r["id"]: r for r in test}
+    # This optional refresh reads a trusted local model. The installed audit
+    # command uses checked_study alone and never opens a model file.
     model = joblib.load(output / "model.joblib")
-    cost_scale = float(np.median([r["cost"] for r in partitions["train"]]))
-    policy_hash = hashlib.sha256((output / "policy.json").read_bytes()).hexdigest()
-    if policy_hash != summary["policy_sha256"]:
-        raise ValueError("Frozen policy hash does not match summary")
-    data_hash = hashlib.sha256(json.dumps(candidates, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if data_hash != summary["dataset_sha256"]:
-        raise ValueError("Candidate dataset hash does not match summary")
-    if len(episodes) != summary["n_seeds"] * len(METHODS):
-        raise ValueError("Incomplete method/seed matrix")
-    shared_initials = {}
-    keys = set()
-    for episode in episodes:
-        key = (episode["method"], episode["seed"])
-        if key in keys:
-            raise ValueError("Repeated method/seed episode")
-        keys.add(key)
-        trace = episode["history"]
-        ids = [r["id"] for r in trace]
-        if len(ids) != len(set(ids)) or not set(ids) <= by_id.keys():
-            raise ValueError("Repeated evaluation or cross-partition selection")
-        initial = tuple(ids[:5])
-        if episode["seed"] in shared_initials and shared_initials[episode["seed"]] != initial:
-            raise ValueError("Methods do not share initialization")
-        shared_initials[episode["seed"]] = initial
-        cumulative_cost, cumulative_stable = 0., 0
-        for index, row in enumerate(trace, 1):
-            truth = labels[row["id"]]
-            cumulative_cost += by_id[row["id"]]["cost"] / cost_scale
-            cumulative_stable += int(truth <= 0)
-            if row["step"] != index or row["reference_hull"] != truth or row["stable"] != (truth <= 0):
-                raise ValueError("Reveal trace differs from source reference")
-            if row["cumulative_stable"] != cumulative_stable or not np.isclose(row["cumulative_cost"], cumulative_cost):
-                raise ValueError("Cumulative budgets or discoveries are incorrect")
-            if row["score"] is not None and not np.isfinite(row["score"]):
-                raise ValueError("Non-finite acquisition score")
-        if len(trace) < summary["budget"] or (cumulative_cost < summary["budget"] and len(trace) < len(test)):
-            raise ValueError("Trajectory did not cover both declared budgets")
-        if episode["method"] == "no_online_update" and episode["model_updates"] != 1:
-            raise ValueError("Frozen-surrogate ablation updated its model")
-    expected_keys = set(itertools.product(METHODS, range(summary["n_seeds"])))
-    if keys != expected_keys:
-        raise ValueError("Method/seed coverage does not match protocol")
-    methods = summary.get("methods")
-    if not isinstance(methods, dict) or set(methods) != set(METHODS):
-        raise ValueError("Summary method coverage does not match protocol")
-    for method in METHODS:
-        group = sorted((episode for episode in episodes if episode["method"] == method),
-                       key=lambda episode: episode["seed"])
-        metrics = [episode_metrics(episode, test, labels, model, summary["budget"])
-                   for episode in group]
-        for field in ("stable_at_budget", "stable_at_cost_budget"):
-            saved = methods[method].get(field) if isinstance(methods[method], dict) else None
-            if (not isinstance(saved, dict) or not isinstance(saved.get("ci95"), list)
-                    or len(saved["ci95"]) != 2):
-                raise ValueError(f"Invalid summary metric: {method}.{field}")
-            values = [saved.get("mean"), *saved["ci95"]]
-            try:
-                finite = all(type(value) in (int, float) and np.isfinite(float(value)) for value in values)
-            except OverflowError:
-                finite = False
-            if not finite:
-                raise ValueError(f"Invalid summary metric: {method}.{field}")
-            values = [float(value) for value in values]
-            expected = bootstrap_mean_ci([row[field] for row in metrics])
-            if not np.allclose(values, [expected["mean"], *expected["ci95"]], rtol=0, atol=1e-12):
-                raise ValueError(f"Summary metric differs from reveal traces: {method}.{field}")
     # Check that GP ranking is informative after the shared seed0 initialization.
-    initial_ids = shared_initials[0]
+    episode = next(ep for ep in episodes if ep["seed"] == 0)
+    initial_ids = [r["id"] for r in episode["history"][:5]]
     initial_records = [by_id[i] for i in initial_ids]
     gp_known = partitions["train"] + initial_records
     gp_labels = {r["id"]: labels[r["id"]] for r in gp_known}
@@ -499,11 +388,12 @@ def audit_results(candidates: list[dict], labels: dict[str, float], outdir: str 
                 raise ValueError("Saved model/calibration results do not match summary")
         summary["calibration"][name] = new_metrics
     audit = {"passed": True, "episodes": len(episodes), "n_seeds": summary["n_seeds"],
-             "methods": list(METHODS), "policy_sha256": policy_hash, "dataset_sha256": data_hash,
+             "methods": list(METHODS), "policy_sha256": checked["policy_sha256"],
+             "dataset_sha256": checked["dataset_sha256"],
              "checks": ["complete method/seed matrix", "shared initialization", "unique in-partition evaluations",
                         "revealed labels match source", "cumulative budgets and discovery counts",
                         "finite acquisition scores", "frozen no-online ablation",
-                        "count/cost means and bootstrap intervals match reveal traces",
+                        "count/cost means, curves and paired intervals match reveal traces",
                         "model metrics match artifact"],
              "gp_first_batch": {"all_finite": bool(np.isfinite(gp_scores).all()),
                                 "n_candidates": len(gp_scores), "unique_scores": len(np.unique(gp_scores)),

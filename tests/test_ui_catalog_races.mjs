@@ -511,3 +511,29 @@ test('batch read failure is retryable without making the session stale',async()=
  assert.match(u.get('batch-error').textContent,/No|Cannot/);assert.equal(u.get('export-session').disabled,false);
  assert.equal(u.get('batch-reveal').disabled,true);assert.equal(u.get('batch-preview').disabled,false);
 });
+
+test('batch costs come from the same server snapshot as the preview',async()=>{
+  const u=await readyBatch();
+  const request=u.get('batch-preview').handlers.click();
+  u.pending[1].resolve(response({...batchPreview(),proxy_cost:{spent:3,batch:2.375,projected:5.375}}));
+  await request;
+  assert.match(u.get('batch-status').textContent,/adds 2.375 proxy units.*5.375/);
+  assert.equal(u.state().history.length,0);
+  u.get('batch-count').handlers.change();
+  assert.doesNotMatch(u.get('batch-status').textContent,/5.375/);
+});
+
+test('history uses selection intervals including endpoints, and never fills missing costs from a refit',async()=>{
+  const u=ui();
+  const rows=revealed.map((row,i)=>({...row,cost:i===2?null:1.25,
+    prediction_at_selection:i===2?null:{interval_low:0,interval_high:i===1?.005:.01}}));
+  u.pending[0].resolve(response(catalog(2,rows)));await settle();
+  assert.match(u.get('log-intervals').textContent,/1 of 2.*1 unavailable.*Selected rows/);
+  assert.equal(u.get('log-cost').textContent,'—');
+  const log=u.get('history').innerHTML;
+  assert.match(log,/<details.*?<summary/);
+  assert.match(log,/Reference is 0.005000 eV\/atom above/);
+  assert.match(log,/Inside interval/);
+  assert.match(log,/Outside interval/);
+  assert.match(log,/Cost unavailable/);
+});

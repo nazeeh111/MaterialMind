@@ -98,6 +98,56 @@ not cryptography or a remote blind evaluation service.
 
 ## Check a reproduction
 
+Run `materialmind audit` on the included records or supply a directory
+containing `summary.json`, `policy.json` and `traces.json` from a study
+on the bundled dataset. For other datasets use the source command.
+
+```sh
+python scripts/run_benchmark.py --audit-only --output local-runs/reproduction
+```
+
+The audit compares the frozen policy identity and candidate digest, split
+counts, the shared initial five IDs generated from each seed, ordered
+reveals, reference energies, stable decisions, charges and cumulative
+discovery counts. The original site proxy is `1 + (sites / 16)³`.
+One unit equals the training median, **1.125** here. The unit stays fixed
+across refits. This is a proxy for comparing strategies, independent of
+the measured wall time or a currency price. The cost term resembles
+[BoTorch's cost-weighted acquisition](https://botorch.org/docs/v0.17.0/tutorials/cost_aware_bayesian_optimization).
+MaterialMind keeps a fixed exponent and uses its own fitted objective.
+
+With binary-exact WBM site proxies, sum the unscaled charges and divide
+once. The original uncertainty trajectory at seed 3 reaches exactly
+34 units for `wbm-2-33867`. Summing ratios gave 34.00000000000001.
+The audit accepts recorded totals produced by either procedure and
+recomputes eligibility with the raw sum. That row is above the hull,
+so all published stable discovery counts are unchanged.
+
+At each integer budget count stable references in the eligible prefix
+of each trajectory, then average across seeds. For a strategy comparison
+subtract within the same seed before resampling. The original percentile
+bootstrap uses 4,000 draws and fixed RNG seed 42, retaining the
+[paired resampling unit](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.bootstrap.html).
+The audit recomputes both axes of every plotted curve and their endpoints
+and the ten final paired comparisons on both axes. The `--budget` and
+`--against` options change only the returned comparison.
+
+The receipt records hashes of the three JSON files, the canonical candidate
+list and the supplied reference dictionary. Compare these to preserved originals.
+It checks internal consistency against the supplied reference labels.
+It cannot prove source authenticity, the selection algorithm, training
+labels absent from the trace, calibration, generalization, or new DFT.
+Treat these experiments as separate from the
+[Matbench Discovery benchmark](https://github.com/janosh/matbench-discovery).
+
+New study outputs need a fresh or empty directory. The earlier source
+`--audit-only` command also regenerated analysis files. That operation now
+requires explicit `--refresh-analysis` and a **trusted local copy** of the
+study in its original environment. It loads `model.joblib`, recalculates
+model metrics and updates the audit, summary and figures. Follow
+[scikit-learn's persistence guidance](https://scikit-learn.org/stable/model_persistence)
+for trusted artifacts and matching versions. Keep the originals untouched.
+
 Compare `dataset_sha256`, `policy_sha256`, split counts, coefficients, and selected ID sequences.
 Means and curves should agree under the same dependency versions, seeds and inputs.
 Wall-clock times, platform floating-point details and plotting metadata may differ. Bootstrap
@@ -120,16 +170,17 @@ physical calculation or discovery.
 ## Portable laboratory sessions
 
 Use **Export record** or `GET /api/session` for an atomic snapshot of the current
-laboratory. Schema 2 includes `application_version`, `metadata.model_revision`, complete
+laboratory. Schema 3 includes `application_version`, `metadata.model_revision`, complete
 `candidates` (lattice and fractional sites included), the compatibility `predictions`
 list, and `revealed_references` with preselection evidence. Unmatched imports retain
 `prediction: null` and an explanation rather than an invented stability estimate.
 The UI adds its inspected budget, filters, selected candidate and saved benchmark data.
 No unrevealed oracle labels or internal training features are included.
 
-Session state is stored only in server memory. The JSON file remains useful after a reset
-or restart, but is not a session-restore upload format. Recover an imported CIF from a
-saved candidate using the existing Python adapter:
+Server memory lasts until reset or shutdown. Strict restore requires a matching
+schema-3 contract. The fixed cost denominator changes the code fingerprint.
+For prior records, use [Replay as new](SESSIONS.md#replay-as-new). To recover
+an imported CIF from a saved candidate, use the Python adapter.
 
 ```python
 import json

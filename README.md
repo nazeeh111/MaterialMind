@@ -19,8 +19,14 @@ cd MaterialMind
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e .
+materialmind audit
 materialmind serve
 ```
+
+The audit checks the released discovery comparisons using JSON alone.
+At 40 reveals the fitted policy found **29.6** stable candidates on average,
+one fewer than adapted greedy. The [paired comparison](#audit-public-discovery-summaries)
+keeps both budgets and all ten shared starts visible.
 
 Open **http://127.0.0.1:8765**. If that port is occupied, use `materialmind serve --port 8767`.
 The package includes frozen graph features and source predictions, so the demo does not
@@ -29,8 +35,9 @@ The server is intended for local research and binds to loopback.
 
 1. The fresh lab opens on the highest-ranked candidate. Inspect its signed energy interval under **Stability outlook**. Use **Change crystal** to choose another candidate on a phone.
 2. Choose **Reveal DFT reference**. The result compares the saved selection-time interval with the already computed WBM label and reports the threshold outcome separately. The current estimate updates after the reveal.
-3. Orbit the initial unit cell and inspect composition, symmetry, structural novelty, and cost proxy. Unselected references remain absent from the API catalog.
-4. Inspect the saved benchmark under different evaluation or proxy-cost budgets. Export a
+3. Open a row in **Experiment log** to compare the original interval with its reference after later refits. The running count describes only the rows you chose. **Suggest a batch** previews the additional and cumulative proxy costs before you commit.
+4. Orbit the initial unit cell and inspect composition, symmetry, structural novelty, and cost proxy. Unselected references remain absent from the API catalog.
+5. Inspect the saved benchmark under different evaluation or proxy-cost budgets. Export a
    CIF or a complete session record with crystal coordinates, predictions, model revision,
    decision history, and revealed references. Imported geometry remains in the downloaded
     record after a reset. Use **Restore record** to resume a schema-3 export, including
@@ -51,7 +58,7 @@ invent a stability estimate for an unsupported imported composition.
 
 <img src="docs/presentation/workbench-desktop.png" alt="Actual local MaterialMind workbench after revealing the PaMnF6 archived reference, showing the initial crystal, updated model, reference result and retained research log." width="100%">
 
-*This capture is after the reveal and refit. The current estimate differs from the selection-time prediction preserved in the worked case. [Phone view](docs/presentation/workbench-mobile.png) · [Save and restore contract](docs/SESSIONS.md) · [20-second launch film](https://github.com/nazeeh111/MaterialMind/releases/download/v0.1.0/launch.mp4) · [Editable film source](docs/launch).*
+*This earlier capture predates the expandable experiment log. It shows the reveal and refit. The current estimate differs from the selection-time prediction preserved in the worked case. [Phone view](docs/presentation/workbench-mobile.png) · [Save and restore contract](docs/SESSIONS.md) · [20-second launch film](https://github.com/nazeeh111/MaterialMind/releases/download/v0.1.0/launch.mp4) · [Editable film source](docs/launch).*
 
 ## What the experiment found
 
@@ -139,6 +146,7 @@ Useful commands:
 
 ```bash
 materialmind provenance
+materialmind audit --budget 20 --against gp_ei
 materialmind inspect examples/catalog-crystal.cif
 materialmind rank --top 20 --out local-runs/ranked-candidates.json
 materialmind report --out local-runs/analysis.md
@@ -202,14 +210,16 @@ released policy, with within-batch novelty updates. Unlike taking the top five
 rows of a static ranking, each subsequent choice accounts for the locations
 already chosen in that batch. The fitted model and calibration remain fixed
 throughout selection; no reference labels are revealed or synthetic labels fitted.
-Use `--out batch.json` to save the suggestions. This command starts from the
+Use `--out batch.json` to save the suggestions. Choose a fresh filename for each export. This command starts from the
 initial training state and does not resume a browser session.
 
 For a running session, `GET /api/recommendations?count=5` uses its current model
 and excludes already revealed candidates. It returns ordered IDs, predictions and
 score components with the current `model_revision`, without changing session
-history. Review the suggestions, then `POST /api/reveal` with the chosen IDs
-together to reveal and refit once. A later session change can make suggestions
+history. The `proxy_cost` object shows the original training median, the
+amount spent, the proposed batch and the projected total. Use the preview
+commit below to retain the exact order and within-batch scores. For a
+manual set, `POST /api/reveal` uses static scores for the selected IDs. A later session change can make suggestions
 stale; obtain a new recommendation after changing or restoring the session.
 Counts are limited to 1–20 and an exhausted pool returns fewer suggestions.
 The API is available through the local interactive docs at `/api/docs`.
@@ -236,10 +246,23 @@ Sequential within-batch score semantics are retained in each replay batch's
 
 ### Audit public discovery summaries
 
-The audit-only command checks every strategy's reported count-budget and
-proxy-cost-budget discovery mean and 95% bootstrap interval against its saved
-reveal traces, using the original seed aggregation and bootstrap calculation.
-Malformed, non-finite or inconsistent headlines are refused before any artifact
-is rewritten. Keep the original study files when inspecting a modified copy.
-The candidate-data hash covers the candidate table. Training-only oracle labels
-that the saved traces never use can change without affecting this check.
+```sh
+materialmind audit
+materialmind audit --against gp_ei --budget 18
+materialmind audit local-runs/reproduction
+```
+
+The default comparison subtracts adapted greedy from MaterialMind.
+The published endpoints come from ten shared initialization seeds on one fixed pool.
+
+| Budget | MaterialMind | Adapted greedy | Paired difference, 95% bootstrap |
+|---|---:|---:|---:|
+| 40 reveals | 29.6 | 30.6 | −1.0 [−1.8, 0.0] |
+| 40 proxy units | 28.2 | 28.6 | −0.4 [−1.1, 0.3] |
+
+The command reads the summary, policy and reveal traces. It verifies all
+4,455 recorded reveals, 880 chart points and 20 paired intervals before
+returning the requested comparison. A missing or inconsistent value stops
+the command with exit code 2. No model is loaded and no file is rewritten.
+The [reproduction guide](docs/REPRODUCIBILITY.md#check-a-reproduction)
+explains the checks, their limits and the optional trusted model refresh.

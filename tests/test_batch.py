@@ -168,3 +168,32 @@ def test_empty_reference_batch_matches_recomputation_after_each_choice(scale):
             assert [r['id'] for r in batch[:2]] == ['a', 'c']
             assert batch[1]['novelty'] == 2.
         assert pool == original
+
+
+def test_cost_unit_survives_refits_sequential_selection_and_strict_restore():
+    from materialmind.server import ROOT
+    from materialmind.sessions import SessionEngine, new_state
+
+    records, labels = fixtures()
+    rows = deepcopy(records)
+    for index, row in enumerate(rows):
+        row.update(split="train" if index < 50 else "calibration" if index < 70 else "test",
+                   formula="NaCl", cost=4. if 25 <= index < 50 else 1.)
+    engine = SessionEngine(ROOT, ({"candidates": rows, "metadata": {}}, labels))
+    state = new_state()
+    first = engine.recommend(state, 1)
+    assert first["proxy_cost"] == {"training_median": 2.5, "spent": 0, "batch": .4, "projected": .4}
+    engine.reveal(state, [first["recommendations"][0]["id"]])
+    # Adding even one of these rows changes the median of the refit set to 1.
+    preview = engine.recommend(state, 4)
+    assert preview["proxy_cost"]["training_median"] == 2.5
+    assert preview["proxy_cost"]["projected"] == 2.
+    assert all(row["relative_cost"] == .4 for row in preview["recommendations"])
+    engine.reveal_recommendation(state, 4, preview["snapshot"])
+    exported = engine.export(state)
+    assert exported["metadata"]["proxy_cost"]["spent"] == 2.
+    assert all(r["cost"] == .4 == r["prediction_at_selection"]["relative_cost"]
+               for r in exported["revealed_references"])
+    restored = engine.restore(exported)
+    assert restored["history"] == state["history"]
+    assert engine.proxy_cost(restored) == engine.proxy_cost(state)
