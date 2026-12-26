@@ -54,6 +54,16 @@ cached prediction workflow. A new structure is shown as geometry only until a co
 relaxed-energy prediction and composition reference are supplied. The application does not
 invent a stability estimate for an unsupported imported composition.
 
+### Compare predictors on held-out chemistries
+
+To see the model comparison in the terminal, run the bundled held-out check. It needs NumPy and the repository files, not the full package install. From the repository root:
+
+```bash
+python3 examples/wbm_holdout_stability_compare.py
+```
+
+The script scores frozen CHGNet and the adapted MaterialMind estimate on the 641 chemical-system-held-out structures against the archived WBM DFT references. It prints MAE, stability calls at the 0 eV/atom threshold, and how often the adapted 90% interval covered the reference, then walks through the PaMnF6 case from the top of this page. This is a retrospective comparison on one fixed pool, not a new benchmark run.
+
 ## Inside the local workbench
 
 <img src="docs/presentation/workbench-desktop.png" alt="Actual local MaterialMind workbench after revealing the PaMnF6 archived reference, showing the initial crystal, updated model, reference result and retained research log." width="100%">
